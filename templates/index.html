@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Vòng Quay May Mắn - Flask & SQLite</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; padding: 24px; }
+    h1 { text-align: center; color: #fbbf24; margin: 0 0 20px; }
+    .container { max-width: 1040px; margin: auto; display: grid; grid-template-columns: 1.15fr 1fr; gap: 24px; }
+    .card { background: #1e293b; border-radius: 16px; padding: 20px; box-shadow: 0 10px 25px rgba(0,0,0,.35); }
+    .stats { display: flex; gap: 12px; margin-bottom: 16px; }
+    .badge { flex: 1; background: #0f172a; padding: 12px; border-radius: 10px; text-align: center; }
+    .badge b { display: block; font-size: 22px; color: #38bdf8; margin-top: 4px; }
+    .badge.debt b { color: #f87171; }
+    .wheel-box { position: relative; width: 360px; height: 360px; margin: 12px auto; }
+    .pointer { position: absolute; top: -14px; left: 50%; transform: translateX(-50%); border-left: 14px solid transparent; border-right: 14px solid transparent; border-top: 26px solid #fbbf24; z-index: 2; }
+    #wheel { width: 360px; height: 360px; border-radius: 50%; border: 6px solid #fbbf24; transition: transform 4s cubic-bezier(0.17, 0.67, 0.12, 0.99); }
+    .actions { display: flex; gap: 12px; justify-content: center; margin-top: 16px; }
+    button { border: none; border-radius: 10px; padding: 12px 20px; font-weight: 700; cursor: pointer; }
+    #btnSpin { background: #fbbf24; color: #0f172a; }
+    #btnBorrow { background: #38bdf8; color: #0f172a; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #result { text-align: center; min-height: 28px; margin-top: 14px; font-weight: 700; color: #4ade80; }
+    #result.bankrupt { color: #f87171; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid #334155; text-align: left; }
+    th { color: #fbbf24; }
+    .pos { color: #4ade80; font-weight: 600; } .neg { color: #f87171; font-weight: 600; }
+    @media (max-width: 820px) { .container { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>VÒNG QUAY MAY MẮN</h1>
+  <div class="container">
+    <div class="card">
+      <div class="stats">
+        <div class="badge">Số dư điểm<b id="balance">0</b></div>
+        <div class="badge debt">Điểm đang mượn (Tối đa {{ max_debt }}đ)<b id="debt">0</b></div>
+      </div>
+      <div class="wheel-box">
+        <div class="pointer"></div>
+        <canvas id="wheel" width="360" height="360"></canvas>
+      </div>
+      <div class="actions">
+        <button id="btnSpin" onclick="spinWheel()">QUAY NGAY (-{{ spin_cost }}đ)</button>
+        <button id="btnBorrow" onclick="borrowPoints()">Mượn +100đ</button>
+      </div>
+      <div id="result">Nhấn QUAY NGAY để bắt đầu!</div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0;color:#fbbf24;">Lịch sử quay (SQLite)</h3>
+      <table>
+        <thead><tr><th>Thời gian</th><th>Kết quả</th><th>Biến động</th><th>Số dư</th></tr></thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </div>
+  </div>
+  <script>
+    const PRIZES = {{ prizes | tojson }};
+    const SPIN_COST = {{ spin_cost }}, MAX_DEBT = {{ max_debt }};
+    const canvas = document.getElementById("wheel"), ctx = canvas.getContext("2d");
+    let currentRot = 0, spinning = false;
+
+    function drawWheel() {
+      const n = PRIZES.length, arc = (2 * Math.PI) / n, r = canvas.width / 2;
+      PRIZES.forEach((p, i) => {
+        ctx.beginPath(); ctx.moveTo(r, r);
+        ctx.arc(r, r, r, i * arc, (i + 1) * arc);
+        ctx.fillStyle = p.color; ctx.fill(); ctx.strokeStyle = "#0f172a"; ctx.stroke();
+        ctx.save(); ctx.translate(r, r); ctx.rotate(i * arc + arc / 2);
+        ctx.fillStyle = "#fff"; ctx.font = "bold 12px Segoe UI"; ctx.textAlign = "right";
+        ctx.fillText(p.short, r - 12, 4); ctx.restore();
+      });
+      ctx.beginPath(); ctx.arc(r, r, 22, 0, 2 * Math.PI);
+      ctx.fillStyle = "#0f172a"; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = "#fbbf24"; ctx.stroke();
+    }
+    function renderState(d, msg = null) {
+      const bankrupt = d.debt > MAX_DEBT || (d.balance < SPIN_COST && d.debt + 100 > MAX_DEBT);
+      const resEl = document.getElementById("result");
+      document.getElementById("balance").textContent = d.balance + " đ";
+      document.getElementById("debt").textContent = `${d.debt} / ${MAX_DEBT} đ`;
+      document.getElementById("btnSpin").disabled = spinning || bankrupt || d.balance < SPIN_COST;
+      document.getElementById("btnBorrow").disabled = spinning || bankrupt || d.balance >= SPIN_COST;
+      resEl.classList.toggle("bankrupt", bankrupt);
+      if (bankrupt) resEl.textContent = `${msg ? msg + " — " : ""}PHÁ SẢN! Đã chạm hạn mức nợ ${MAX_DEBT}đ, không thể quay tiếp.`;
+      else if (d.balance < SPIN_COST && !spinning) resEl.textContent = `${msg ? msg + " — " : ""}Hết điểm! Bắt buộc bấm Mượn +100đ để quay tiếp.`;
+      else if (msg) resEl.textContent = msg;
+      document.getElementById("historyBody").innerHTML = d.history.map(h => `
+        <tr><td>${h.created_at}</td><td>${h.prize}</td>
+        <td class="${h.net_change >= 0 ? 'pos' : 'neg'}">${h.net_change >= 0 ? '+' : ''}${h.net_change}</td>
+        <td>${h.balance_after}</td></tr>`).join("") || '<tr><td colspan="4">Chưa có lượt quay nào.</td></tr>';
+    }
+    async function loadState() { renderState(await (await fetch("/api/state")).json()); }
+    async function spinWheel() {
+      if (spinning) return; spinning = true;
+      document.getElementById("btnSpin").disabled = true;
+      document.getElementById("result").textContent = "Đang quay...";
+      const res = await fetch("/api/spin", { method: "POST" });
+      const d = await res.json();
+      if (!res.ok) { spinning = false; return loadState(); }
+      const sliceDeg = 360 / PRIZES.length;
+      const targetMod = ((270 - (d.index * sliceDeg + sliceDeg / 2)) % 360 + 360) % 360;
+      const delta = (targetMod - (currentRot % 360) + 360) % 360;
+      currentRot += 5 * 360 + delta;
+      canvas.style.transform = `rotate(${currentRot}deg)`;
+      setTimeout(() => {
+        spinning = false;
+        const msg = d.gift
+          ? `CHÚC MỪNG! Bạn trúng hiện vật: ${d.prize} (phí quay -${SPIN_COST}đ)`
+          : `Kết quả: ${d.prize} (${d.net_change >= 0 ? '+' : ''}${d.net_change}đ)`;
+        renderState(d, msg);
+      }, 4100);
+    }
+    async function borrowPoints() {
+      const res = await fetch("/api/borrow", { method: "POST" });
+      const d = await res.json();
+      if (res.ok) renderState(d, `Đã mượn +100đ! (Tổng nợ: ${d.debt}/${MAX_DEBT}đ)`);
+      else document.getElementById("result").textContent = d.error;
+    }
+    drawWheel(); loadState();
+  </script>
+</body>
+</html>
